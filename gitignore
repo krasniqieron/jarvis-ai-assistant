@@ -1,0 +1,29 @@
+# --- Your personal data (never commit) ---
+# coach chat history and notes
+memory.db
+# your goals
+goals.json
+# your times, injuries, volume
+profile.md
+# your tuned coach persona (auto-created on first run)
+coach_style.md
+
+# --- Secrets (they normally live in ~/.jarvis, outside this folder) ---
+client_secret*.json
+token.json
+pepper_token.json
+.jarvis/
+.env
+*.key
+server.json
+
+# --- Python / environment ---
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# --- Misc ---
+*.log
+.DS_Store
+Thumbs.db
