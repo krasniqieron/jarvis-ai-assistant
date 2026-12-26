@@ -5,7 +5,7 @@ Injuries and limits: cant hold 4:30 and 4:15 for long. Currently have like 4:17 
 1km: 4:10
 1 mi: 6.50
 5k: 22:34
-10K: 52:28
+10K: 50:28
 Half marathon: 1:54:43
 Marathon: 5:05
 Rest days: Sunday

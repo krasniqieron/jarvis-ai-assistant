@@ -5,7 +5,7 @@ Uses only Python's standard library (no Gradio or pandas).
 Only your own computer can reach it, and every request needs
 a secret token that is generated each time you start it.
 """
-import asyncio, datetime, json, secrets, threading, time, webbrowser
+import asyncio, datetime, json, re, secrets, threading, time, webbrowser
 from urllib.parse import urlsplit, parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -629,15 +629,12 @@ function chgNode(c,isSug){
     row.appendChild(el("span","mut","Date and time:"));row.appendChild(di)}
   if(c.needs_priority){row.appendChild(el("span","mut","Priority:"));
     row.appendChild(prButtons(c.priority,p=>pepPick(c.key,p)))}
-  let word=null;
-  if(c.overlaps.length){
-    if(c.alt){const fb=el("button","go","Use next free slot: "+c.alt);
-      fb.onclick=()=>pepFree(c.key);row.appendChild(fb)}
-    word=document.createElement("input");word.type="text";
-    word.placeholder='or type "overlap" to keep it';word.size=24;row.appendChild(word)}
-  const ap=el("button","go","Apply");
+  const dbl=c.overlaps.length>0;
+  if(dbl&&c.alt){const fb=el("button","go","Use next free slot: "+c.alt);
+    fb.onclick=()=>pepFree(c.key);row.appendChild(fb)}
+  const ap=el("button","go",dbl?"Book anyway (double-booked)":"Apply");
   ap.disabled=c.needs_priority&&!c.priority;
-  ap.onclick=()=>pepApply(c.key,word?word.value.trim().toLowerCase():"yes");
+  ap.onclick=()=>pepApply(c.key,dbl?"overlap":"yes");
   row.appendChild(ap);box.appendChild(row);
   if(c.needs_priority&&!c.priority)box.appendChild(el("div","mut","Choose a priority first."));
   return box}
@@ -646,7 +643,7 @@ function drawAsk(r){const o=$("#pepOut");o.textContent="";
   o.appendChild(el("p","",'You wrote "'+r.token+'". Is that AM or PM?'));
   const row=el("div","row");
   r.choices.forEach(c=>{const b=el("button","go",c.label);
-    b.onclick=()=>{$("#pepQ").value=c.text;pepRun(c.text)};row.appendChild(b)});
+    b.onclick=()=>{$("#pepQ").value=c.text;PEPRES.push(c.time);pepRun(c.text)};row.appendChild(b)});
   o.appendChild(row)}
 function drawPep(p){PEP=p;$("#pepCard").style.display="block";
   const o=$("#pepOut");o.textContent="";
@@ -654,13 +651,14 @@ function drawPep(p){PEP=p;$("#pepCard").style.display="block";
   if(!p.changes.length){o.appendChild(el("p","mut",p.clarify||"No valid changes understood. Be more specific."));return}
   p.changes.forEach(c=>{const n=chgNode(c,false);
     c.suggested.forEach(s=>n.appendChild(chgNode(s,true)));o.appendChild(n)})}
+let PEPRES=[];   // times you already answered AM/PM for, so they are not asked again
 async function pepRun(t){
   $("#pepCard").style.display="block";$("#pepOut").textContent="Planning...";
-  try{const r=await api("/api/pepper/plan",{text:t});
+  try{const r=await api("/api/pepper/plan",{text:t,resolved:PEPRES});
     if(r.info){const o=$("#pepOut");o.textContent="";o.appendChild(el("div","sum",r.info))}
     else r.ask?drawAsk(r):drawPep(r)}
   catch(e){$("#pepOut").textContent="Error: "+e.message}}
-$("#pepPlan").onclick=()=>{const t=$("#pepQ").value.trim();if(t)pepRun(t)};
+$("#pepPlan").onclick=()=>{const t=$("#pepQ").value.trim();if(t){PEPRES=[];pepRun(t)}};
 async function pepWhen(key,when){
   try{drawPep(await api("/api/pepper/when",{plan:PEP.id,key:key,when:when}))}
   catch(e){alert("Error: "+e.message)}}
@@ -825,7 +823,9 @@ class Handler(BaseHTTPRequestHandler):
             self.run(lambda: {"prompt": claude_prompt.build(q, inc)})
         elif p == "/api/pepper/plan":
             text = str(body.get("text", ""))[:1000]
-            self.run(lambda: self.pep_plan(text))
+            res = [x for x in (body.get("resolved") or [])[:10]
+                   if isinstance(x, str) and re.fullmatch(r"\d\d:\d\d", x)]
+            self.run(lambda: self.pep_plan(text, res))
         elif p == "/api/pepper/when":
             self.run(lambda: self.pep_when(body), slow=False)
         elif p == "/api/pepper/move":
@@ -940,11 +940,11 @@ class Handler(BaseHTTPRequestHandler):
         return key, ch
 
     @staticmethod
-    def pep_plan(text):
+    def pep_plan(text, resolved=()):
         if races.is_ask(text):              # just "race"
             return {"info": races.next_races_text()}
         text = pepper.normalize(text)       # 5pm -> 17:00, in code
-        amb = pepper.ambiguity(text)        # '5:30' -> ask AM or PM
+        amb = pepper.ambiguity(text, resolved)   # '5:30' -> ask AM or PM
         if amb:
             return {"ask": True, **amb}
         changes = pepper.propose(text)

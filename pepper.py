@@ -401,10 +401,11 @@ def normalize(request):
     return AMPM.sub(f, request)
 
 
-def ambiguity(request):
+def ambiguity(request, resolved=()):
     """First time with no am/pm and no 24h marker ('5:30', 'at 5').
-    Returns {token, choices:[{label, text}]} or None. Leading zero,
-    hour 12 or hour 13+ count as clear."""
+    Returns {token, choices:[{label, text, time}]} or None. Leading zero,
+    hour 12 or hour 13+ count as clear. Times in `resolved` ("11:30")
+    were already answered by the user and are never asked again."""
     hit = None
     for rx in (HM, BARE):
         for m in rx.finditer(request):
@@ -413,6 +414,8 @@ def ambiguity(request):
             if not 1 <= h <= 11 or (len(raw) == 2 and raw[0] == "0"):
                 continue
             mm = m.group(2) if rx is HM else "00"
+            if f"{h:02d}:{mm}" in resolved:
+                continue
             span = m.span(1) if rx is BARE else m.span()
             if hit is None or span[0] < hit[0][0]:
                 hit = (span, h, mm)
@@ -423,7 +426,7 @@ def ambiguity(request):
     out = []
     for lab, pm in (("AM", False), ("PM", True)):
         t = _hhmm(h, mm, pm)
-        out.append({"label": f"{t} ({lab})",
+        out.append({"label": f"{t} ({lab})", "time": t,
                     "text": request[:a] + t + request[b:]})
     return {"token": token, "choices": out}
 
@@ -439,6 +442,18 @@ def _calendar_hint(today):
     return "\n".join(
         f"{(today + dt.timedelta(days=i)):%a %Y-%m-%d}"
         for i in range(21))
+
+
+def enforce_times(request, raw):
+    """If the user named exactly one clock time, every create/move uses
+    it. The model must not shift your request to dodge a busy slot."""
+    times = {f"{int(m.group(1)):02d}:{m.group(2)}"
+             for m in HM.finditer(normalize(request))}
+    if len(times) != 1:
+        return raw
+    t = next(iter(times))
+    return [dict(c, start=t) if c.get("action") in ("create", "move")
+            else c for c in raw]
 
 
 def propose(request, mine=None, slots=None):
@@ -463,8 +478,11 @@ def propose(request, mine=None, slots=None):
         "Never invent refs. Default start 07:00, 60 minutes. "
         "kind is race for races, run otherwise. A race with no "
         "duration: 5k 40, 10k 70, half 150, marathon 270, "
-        "triathlon 360 minutes. Never schedule over the busy "
-        "times below. If the user says 'break' or 'lunch', use a "
+        "triathlon 360 minutes. Use EXACTLY the date and time the "
+        "user asks for, even when it overlaps a busy time: overlaps "
+        "are handled by the program, not by you. Never move, shift "
+        "or drop a requested time. The busy list is only for finding "
+        "a named slot: if the user says 'break' or 'lunch', use a "
         "busy entry with that name; if there is none, set clarify "
         "to a short question and return no changes. "
         "If the request is unclear, set clarify too.\n"
@@ -484,6 +502,7 @@ def propose(request, mine=None, slots=None):
     except (ValueError, KeyError, AttributeError):
         propose.clarify = ""
         return []
+    raw = enforce_times(request, raw)
     out = validate(raw, mine, stated_priority(request))
     slots = _extend_slots(out, slots)
     propose.slots = slots
@@ -741,8 +760,9 @@ def main():
         if races.is_ask(q):
             print(races.next_races_text())
             continue
+        resolved = []
         while True:
-            amb = ambiguity(q)
+            amb = ambiguity(q, resolved)
             if not amb:
                 break
             ch_ = amb["choices"]
@@ -750,6 +770,7 @@ def main():
                       f"2 = {ch_[1]['label']}: ").strip()
             if a in ("1", "2"):
                 q = ch_[int(a) - 1]["text"]
+                resolved.append(ch_[int(a) - 1]["time"])
         try:
             changes = propose(q)
         except Exception as e:
